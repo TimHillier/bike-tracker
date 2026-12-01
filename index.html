@@ -32,14 +32,15 @@
   th:first-child, td:first-child { text-align:left; }
   th { color:var(--muted); font-weight:600; }
   .toolbar { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+  tr.best td { font-weight:600; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Bike Tracker</h1>
+  <h1>Bike Tracker · <span class="km"></span> rides</h1>
 
   <div class="card">
-    <h2>Log a ride</h2>
+    <h2>Log a <span class="km"></span> ride</h2>
     <form id="rideForm">
       <label>Date <input type="date" name="date" required /></label>
       <label>Duration (mm:ss) <input name="duration" placeholder="24:56" pattern="\d{1,3}:\d{2}" required /></label>
@@ -58,6 +59,8 @@
     <div class="stats" id="stats"></div>
   </div>
 
+  <div class="card"><h2><span class="km"></span> time (lower is better)</h2><div class="chart-wrap"><canvas id="timeChart"></canvas></div></div>
+
   <div class="charts">
     <div class="card"><h2>Effort: kJ, kcal, avg watts</h2><div class="chart-wrap"><canvas id="effortChart"></canvas></div></div>
     <div class="card"><h2>Ride metrics: cadence, speed, resistance</h2><div class="chart-wrap"><canvas id="metricsChart"></canvas></div></div>
@@ -67,7 +70,7 @@
     <h2>All rides</h2>
     <table>
       <thead><tr>
-        <th>Date</th><th>Duration</th><th>Cadence</th><th>Watts</th><th>Resistance</th>
+        <th>Date</th><th>Duration</th><th>Pace (/km)</th><th>vs Best</th><th>Cadence</th><th>Watts</th><th>Resistance</th>
         <th>Speed</th><th>kJ</th><th>kcal</th><th>kJ/min</th><th></th>
       </tr></thead>
       <tbody id="rideRows"></tbody>
@@ -77,7 +80,11 @@
 </main>
 
 <script>
+const DISTANCE_KM = 10;
 const FIELDS = ['date', 'duration', 'cadence', 'watts', 'resistance', 'speed', 'kj', 'kcal'];
+
+document.title = `Bike Tracker · ${DISTANCE_KM} km`;
+document.querySelectorAll('.km').forEach(el => { el.textContent = `${DISTANCE_KM} km`; });
 
 function setStatus(text, isError = false) {
   const el = document.getElementById('saveStatus');
@@ -105,10 +112,17 @@ async function saveRides() {
   }
 }
 
-function toMinutes(mmss) {
+function toSeconds(mmss) {
   const [m, s] = mmss.split(':').map(Number);
-  return m + s / 60;
+  return m * 60 + s;
 }
+function toMinutes(mmss) { return toSeconds(mmss) / 60; }
+function fmtTime(totalSeconds) {
+  const s = Math.round(totalSeconds);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+function paceSeconds(r) { return toSeconds(r.duration) / DISTANCE_KM; }
+function bestSeconds() { return Math.min(...rides.map(r => toSeconds(r.duration))); }
 function sortRides() { rides.sort((a, b) => a.date.localeCompare(b.date)); }
 function fmtDate(iso) {
   const [y, m, d] = iso.split('-');
@@ -119,6 +133,28 @@ let rides = [];
 
 Chart.defaults.color = '#8a90a0';
 Chart.defaults.borderColor = '#2a2f3a';
+
+const timeChart = new Chart(document.getElementById('timeChart'), {
+  type: 'line',
+  data: {
+    labels: [],
+    datasets: [
+      { label: 'Time', data: [], borderColor: '#4f8cff', backgroundColor: '#4f8cff', tension: 0.3, pointRadius: 5 },
+    ],
+  },
+  options: {
+    maintainAspectRatio: false,
+    interaction: { mode: 'index', intersect: false },
+    plugins: {
+      tooltip: {
+        callbacks: { label: c => `Time ${fmtTime(c.parsed.y)} (pace ${fmtTime(c.parsed.y / DISTANCE_KM)}/km)` },
+      },
+    },
+    scales: {
+      y: { title: { display: true, text: 'mm:ss' }, ticks: { callback: v => fmtTime(v) } },
+    },
+  },
+});
 
 const effortChart = new Chart(document.getElementById('effortChart'), {
   data: {
@@ -161,6 +197,10 @@ const metricsChart = new Chart(document.getElementById('metricsChart'), {
 
 function renderCharts() {
   const labels = rides.map(r => fmtDate(r.date));
+  timeChart.data.labels = labels;
+  timeChart.data.datasets[0].data = rides.map(r => toSeconds(r.duration));
+  timeChart.update();
+
   effortChart.data.labels = labels;
   effortChart.data.datasets[0].data = rides.map(r => r.kj);
   effortChart.data.datasets[1].data = rides.map(r => r.kcal);
@@ -176,13 +216,18 @@ function renderCharts() {
 
 function renderTable() {
   const tbody = document.getElementById('rideRows');
-  tbody.innerHTML = rides.map((r, i) => `
-    <tr>
-      <td>${fmtDate(r.date)}</td><td>${r.duration}</td><td>${r.cadence}</td><td>${r.watts}</td>
+  const best = bestSeconds();
+  tbody.innerHTML = rides.map((r, i) => {
+    const gap = toSeconds(r.duration) - best;
+    return `
+    <tr class="${gap === 0 ? 'best' : ''}">
+      <td>${fmtDate(r.date)}</td><td>${r.duration}</td><td>${fmtTime(paceSeconds(r))}</td>
+      <td>${gap === 0 ? '<span class="up">best</span>' : `+${fmtTime(gap)}`}</td><td>${r.cadence}</td><td>${r.watts}</td>
       <td>${r.resistance}</td><td>${r.speed}</td><td>${r.kj}</td><td>${r.kcal}</td>
       <td>${(r.kj / toMinutes(r.duration)).toFixed(2)}</td>
       <td><button class="link" data-index="${i}">delete</button></td>
-    </tr>`).reverse().join('');
+    </tr>`;
+  }).reverse().join('');
 }
 
 function renderStats() {
@@ -190,7 +235,10 @@ function renderStats() {
   if (!rides.length) { el.innerHTML = '<div class="k">No rides yet.</div>'; return; }
   const last = rides[rides.length - 1];
   const prev = rides[rides.length - 2];
+  const time = { lowerIsBetter: true, fmt: fmtTime };
   const metrics = [
+    ['Time', r => toSeconds(r.duration), '', time],
+    ['Pace', paceSeconds, '/km', time],
     ['Avg Output', r => r.watts, 'W'],
     ['Total Output', r => r.kj, 'kJ'],
     ['Calories', r => r.kcal, 'kcal'],
@@ -198,15 +246,24 @@ function renderStats() {
     ['Avg Speed', r => r.speed, 'kph'],
     ['kJ / min', r => +(r.kj / toMinutes(r.duration)).toFixed(2), ''],
   ];
-  el.innerHTML = metrics.map(([name, get, unit]) => {
+  const cards = metrics.map(([name, get, unit, { lowerIsBetter = false, fmt = v => v } = {}]) => {
     const v = get(last);
     let delta = '';
     if (prev) {
       const d = +(v - get(prev)).toFixed(2);
-      if (d !== 0) delta = `<span class="${d > 0 ? 'up' : 'down'}"> ${d > 0 ? '+' : ''}${d}</span>`;
+      const shown = fmt(Math.abs(d));
+      if (d !== 0 && shown !== fmt(0)) {
+        const better = lowerIsBetter ? d < 0 : d > 0;
+        delta = `<span class="${better ? 'up' : 'down'}"> ${d > 0 ? '+' : '-'}${shown}</span>`;
+      }
     }
-    return `<div class="stat"><div class="v">${v} <small>${unit}</small>${delta}</div><div class="k">${name}</div></div>`;
-  }).join('');
+    return `<div class="stat"><div class="v">${fmt(v)} <small>${unit}</small>${delta}</div><div class="k">${name}</div></div>`;
+  });
+  const best = bestSeconds();
+  const gap = toSeconds(last.duration) - best;
+  const note = gap === 0 ? '<span class="up">latest ride</span>' : `latest +${fmtTime(gap)}`;
+  cards.unshift(`<div class="stat"><div class="v">${fmtTime(best)}</div><div class="k">Best time · ${note}</div></div>`);
+  el.innerHTML = cards.join('');
 }
 
 function render() { renderCharts(); renderTable(); renderStats(); }
