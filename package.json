@@ -1,0 +1,11 @@
+{
+  "name": "bike-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "chart.js": "4.4.7"
+  }
+}

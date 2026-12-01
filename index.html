@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Bike Tracker</title>
+<script src="/vendor/chart.js"></script>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --text:#e6e8ee; --muted:#8a90a0; --accent:#4f8cff; --border:#2a2f3a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px; }
+  h1 { margin: 0 0 16px; font-size: 22px; }
+  h2 { margin: 0 0 12px; font-size: 15px; color: var(--muted); font-weight: 600; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:16px; }
+  form { display:grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap:10px; align-items:end; }
+  label { display:flex; flex-direction:column; font-size:12px; color:var(--muted); gap:4px; }
+  input { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:8px; font-size:14px; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:6px; padding:9px 14px; font-size:14px; cursor:pointer; }
+  button.secondary { background:transparent; border:1px solid var(--border); color:var(--text); }
+  button.link { background:none; color:#ff6b6b; padding:2px 6px; }
+  .charts { display:grid; grid-template-columns: 1fr 1fr; gap:16px; }
+  @media (max-width: 800px) { .charts { grid-template-columns: 1fr; } }
+  .chart-wrap { position:relative; height:280px; }
+  .stats { display:grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap:10px; }
+  .stat { background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:10px; }
+  .stat .v { font-size:20px; font-weight:600; }
+  .stat .k { font-size:12px; color:var(--muted); }
+  .up { color:#4ade80; } .down { color:#ff6b6b; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { padding:6px 8px; border-bottom:1px solid var(--border); text-align:right; }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--muted); font-weight:600; }
+  .toolbar { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bike Tracker</h1>
+
+  <div class="card">
+    <h2>Log a ride</h2>
+    <form id="rideForm">
+      <label>Date <input type="date" name="date" required /></label>
+      <label>Duration (mm:ss) <input name="duration" placeholder="24:56" pattern="\d{1,3}:\d{2}" required /></label>
+      <label>Avg Cadence (rpm) <input type="number" step="any" name="cadence" required /></label>
+      <label>Avg Output (W) <input type="number" step="any" name="watts" required /></label>
+      <label>Avg Resistance (%) <input type="number" step="any" name="resistance" required /></label>
+      <label>Avg Speed (kph) <input type="number" step="any" name="speed" required /></label>
+      <label>Total Output (kJ) <input type="number" step="any" name="kj" required /></label>
+      <label>Calories (kcal) <input type="number" step="any" name="kcal" required /></label>
+      <button type="submit">Add ride</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>Latest vs previous ride</h2>
+    <div class="stats" id="stats"></div>
+  </div>
+
+  <div class="charts">
+    <div class="card"><h2>Effort: kJ, kcal, avg watts</h2><div class="chart-wrap"><canvas id="effortChart"></canvas></div></div>
+    <div class="card"><h2>Ride metrics: cadence, speed, resistance</h2><div class="chart-wrap"><canvas id="metricsChart"></canvas></div></div>
+  </div>
+
+  <div class="card">
+    <h2>All rides</h2>
+    <table>
+      <thead><tr>
+        <th>Date</th><th>Duration</th><th>Cadence</th><th>Watts</th><th>Resistance</th>
+        <th>Speed</th><th>kJ</th><th>kcal</th><th>kJ/min</th><th></th>
+      </tr></thead>
+      <tbody id="rideRows"></tbody>
+    </table>
+    <div class="toolbar"><span class="k" id="saveStatus" style="color:var(--muted);font-size:12px;"></span></div>
+  </div>
+</main>
+
+<script>
+const FIELDS = ['date', 'duration', 'cadence', 'watts', 'resistance', 'speed', 'kj', 'kcal'];
+
+function setStatus(text, isError = false) {
+  const el = document.getElementById('saveStatus');
+  el.textContent = text;
+  el.style.color = isError ? '#ff6b6b' : '';
+}
+
+async function loadRides() {
+  const res = await fetch('/api/rides');
+  if (!res.ok) throw new Error(`Load failed (${res.status})`);
+  return res.json();
+}
+
+async function saveRides() {
+  try {
+    const res = await fetch('/api/rides', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(rides),
+    });
+    if (!res.ok) throw new Error(`Save failed (${res.status})`);
+    setStatus(`Saved to rides.csv at ${new Date().toLocaleTimeString()}`);
+  } catch (err) {
+    setStatus(`${err.message}. Is server.js running?`, true);
+  }
+}
+
+function toMinutes(mmss) {
+  const [m, s] = mmss.split(':').map(Number);
+  return m + s / 60;
+}
+function sortRides() { rides.sort((a, b) => a.date.localeCompare(b.date)); }
+function fmtDate(iso) {
+  const [y, m, d] = iso.split('-');
+  return `${Number(m)}/${Number(d)}/${y.slice(2)}`;
+}
+
+let rides = [];
+
+Chart.defaults.color = '#8a90a0';
+Chart.defaults.borderColor = '#2a2f3a';
+
+const effortChart = new Chart(document.getElementById('effortChart'), {
+  data: {
+    labels: [],
+    datasets: [
+      { type: 'bar', label: 'Total Output (kJ)', data: [], backgroundColor: '#4f8cff', yAxisID: 'y' },
+      { type: 'bar', label: 'Calories (kcal)', data: [], backgroundColor: '#f59e0b', yAxisID: 'y' },
+      { type: 'line', label: 'Avg Output (W)', data: [], borderColor: '#4ade80', backgroundColor: '#4ade80', yAxisID: 'y1', tension: 0.3, pointRadius: 5 },
+    ],
+  },
+  options: {
+    maintainAspectRatio: false,
+    interaction: { mode: 'index', intersect: false },
+    scales: {
+      y: { beginAtZero: true, title: { display: true, text: 'kJ / kcal' } },
+      y1: { position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'Watts' } },
+    },
+  },
+});
+
+const metricsChart = new Chart(document.getElementById('metricsChart'), {
+  type: 'line',
+  data: {
+    labels: [],
+    datasets: [
+      { label: 'Cadence (rpm)', data: [], borderColor: '#a78bfa', backgroundColor: '#a78bfa', yAxisID: 'y', tension: 0.3, pointRadius: 5 },
+      { label: 'Speed (kph)', data: [], borderColor: '#22d3ee', backgroundColor: '#22d3ee', yAxisID: 'y1', tension: 0.3, pointRadius: 5 },
+      { label: 'Resistance (%)', data: [], borderColor: '#f472b6', backgroundColor: '#f472b6', yAxisID: 'y1', tension: 0.3, pointRadius: 5 },
+    ],
+  },
+  options: {
+    maintainAspectRatio: false,
+    interaction: { mode: 'index', intersect: false },
+    scales: {
+      y: { title: { display: true, text: 'rpm' } },
+      y1: { position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'kph / %' } },
+    },
+  },
+});
+
+function renderCharts() {
+  const labels = rides.map(r => fmtDate(r.date));
+  effortChart.data.labels = labels;
+  effortChart.data.datasets[0].data = rides.map(r => r.kj);
+  effortChart.data.datasets[1].data = rides.map(r => r.kcal);
+  effortChart.data.datasets[2].data = rides.map(r => r.watts);
+  effortChart.update();
+
+  metricsChart.data.labels = labels;
+  metricsChart.data.datasets[0].data = rides.map(r => r.cadence);
+  metricsChart.data.datasets[1].data = rides.map(r => r.speed);
+  metricsChart.data.datasets[2].data = rides.map(r => r.resistance);
+  metricsChart.update();
+}
+
+function renderTable() {
+  const tbody = document.getElementById('rideRows');
+  tbody.innerHTML = rides.map((r, i) => `
+    <tr>
+      <td>${fmtDate(r.date)}</td><td>${r.duration}</td><td>${r.cadence}</td><td>${r.watts}</td>
+      <td>${r.resistance}</td><td>${r.speed}</td><td>${r.kj}</td><td>${r.kcal}</td>
+      <td>${(r.kj / toMinutes(r.duration)).toFixed(2)}</td>
+      <td><button class="link" data-index="${i}">delete</button></td>
+    </tr>`).reverse().join('');
+}
+
+function renderStats() {
+  const el = document.getElementById('stats');
+  if (!rides.length) { el.innerHTML = '<div class="k">No rides yet.</div>'; return; }
+  const last = rides[rides.length - 1];
+  const prev = rides[rides.length - 2];
+  const metrics = [
+    ['Avg Output', r => r.watts, 'W'],
+    ['Total Output', r => r.kj, 'kJ'],
+    ['Calories', r => r.kcal, 'kcal'],
+    ['Avg Cadence', r => r.cadence, 'rpm'],
+    ['Avg Speed', r => r.speed, 'kph'],
+    ['kJ / min', r => +(r.kj / toMinutes(r.duration)).toFixed(2), ''],
+  ];
+  el.innerHTML = metrics.map(([name, get, unit]) => {
+    const v = get(last);
+    let delta = '';
+    if (prev) {
+      const d = +(v - get(prev)).toFixed(2);
+      if (d !== 0) delta = `<span class="${d > 0 ? 'up' : 'down'}"> ${d > 0 ? '+' : ''}${d}</span>`;
+    }
+    return `<div class="stat"><div class="v">${v} <small>${unit}</small>${delta}</div><div class="k">${name}</div></div>`;
+  }).join('');
+}
+
+function render() { renderCharts(); renderTable(); renderStats(); }
+
+const form = document.getElementById('rideForm');
+form.date.valueAsDate = new Date(Date.now() - new Date().getTimezoneOffset() * 60000);
+
+form.addEventListener('submit', e => {
+  e.preventDefault();
+  const f = new FormData(form);
+  const ride = Object.fromEntries(FIELDS.map(k => [k, f.get(k)]));
+  for (const k of FIELDS.slice(2)) ride[k] = Number(ride[k]);
+  rides.push(ride);
+  sortRides();
+  saveRides();
+  render();
+  const date = form.date.value;
+  form.reset();
+  form.date.value = date;
+});
+
+document.getElementById('rideRows').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-index]');
+  if (!btn) return;
+  const ride = rides[Number(btn.dataset.index)];
+  if (!confirm(`Delete ride from ${fmtDate(ride.date)}?`)) return;
+  rides.splice(Number(btn.dataset.index), 1);
+  saveRides();
+  render();
+});
+
+loadRides()
+  .then(data => {
+    rides = data;
+    sortRides();
+    setStatus(`Loaded ${rides.length} rides from rides.csv`);
+  })
+  .catch(err => setStatus(`${err.message}. Start it with: node server.js`, true))
+  .finally(render);
+</script>
+</body>
+</html>

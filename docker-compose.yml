@@ -1,0 +1,13 @@
+services:
+  bike-tracker:
+    build: .
+    image: bike-tracker:latest
+    container_name: bike-tracker
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/data
+    environment:
+      - PUID=99
+      - PGID=100
+    restart: unless-stopped
